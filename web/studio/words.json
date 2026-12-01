@@ -24914,6 +24914,57 @@
         "product"
       ]
     },
+    "signin.from": {
+      "text": "You come in to {product} from {place}.",
+      "layer": "her",
+      "max": 76,
+      "vars": [
+        "product",
+        "place"
+      ]
+    },
+    "signin.fromSomewhere": {
+      "text": "You come in to {product} from somewhere else.",
+      "layer": "her",
+      "max": 90,
+      "vars": [
+        "product"
+      ]
+    },
+    "signin.goTo": {
+      "text": "Go to {place}",
+      "layer": "her",
+      "max": 40,
+      "vars": [
+        "place"
+      ]
+    },
+    "signin.imBack": {
+      "text": "I'm back in",
+      "layer": "her",
+      "max": 40,
+      "vars": []
+    },
+    "signin.notYet": {
+      "text": "Not yet. Come in from the other tab first, then press this again.",
+      "layer": "her",
+      "max": 130,
+      "vars": []
+    },
+    "signin.signedOutFrom": {
+      "text": "You were signed out. Your words are safe. Open {place} in another tab, come in from there, then come back here.",
+      "layer": "her",
+      "max": 222,
+      "vars": [
+        "place"
+      ]
+    },
+    "signin.signedOutSomewhere": {
+      "text": "You were signed out. Your words are safe. Come in again the way you did before, in another tab, then come back here.",
+      "layer": "her",
+      "max": 232,
+      "vars": []
+    },
     "social.accountsLede": {
       "text": "Where {product} can post for you. It posts only when you share a post.",
       "layer": "her",

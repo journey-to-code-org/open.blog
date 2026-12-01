@@ -22,4 +22,13 @@ export const WORDS = {
   // W-b: sentences that name {product}.
   "common.cantReach": { text: "{product} can't be reached right now. Check your connection, then try again.", layer: "her" },
   "common.signedOut": { text: "You were signed out. Your words are safe; sign in and {product} will finish what it was doing.", layer: "her" },
+  // Signing in with a pass (ADR 0436): where a site is opened from somewhere else, such as a
+  // client portal, there is no name and password to type here.
+  "signin.from": { text: "You come in to {product} from {place}.", layer: "her" },
+  "signin.fromSomewhere": { text: "You come in to {product} from somewhere else.", layer: "her" },
+  "signin.goTo": { text: "Go to {place}", layer: "her" },
+  "signin.signedOutFrom": { text: "You were signed out. Your words are safe. Open {place} in another tab, come in from there, then come back here.", layer: "her" },
+  "signin.signedOutSomewhere": { text: "You were signed out. Your words are safe. Come in again the way you did before, in another tab, then come back here.", layer: "her" },
+  "signin.imBack": { text: "I'm back in", layer: "her" },
+  "signin.notYet": { text: "Not yet. Come in from the other tab first, then press this again.", layer: "her" },
 };

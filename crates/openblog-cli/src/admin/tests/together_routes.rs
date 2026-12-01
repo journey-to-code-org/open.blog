@@ -121,10 +121,16 @@ fn every_route_in_the_router_has_a_decision_for_co_writer_sign_ins() {
             "{owner_only:?}"
         );
     }
-    // The only routes with no session are signing in and joining by link.
+    // The only routes with no session are signing in, asking how sign-in works here
+    // (ADR 0436), and joining by link.
     assert_eq!(
         NO_SESSION_ROUTES,
-        &[("POST", "login"), ("GET", JOIN), ("POST", JOIN)]
+        &[
+            ("POST", "login"),
+            ("GET", "sign-in"),
+            ("GET", JOIN),
+            ("POST", JOIN)
+        ]
     );
 }
 

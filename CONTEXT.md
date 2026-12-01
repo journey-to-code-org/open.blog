@@ -54,6 +54,10 @@ including every account made before co-writers existed, is an owner account. "Sh
 the domain term; "Writing together" is Studio's name for it.
 _Avoid_: Guest Admin, limited Admin user, reader account
 
+**Pass**:
+A short, single-use note, signed with a key the editor shares with another system the owner trusts (a client portal), that signs one person in to the editor with no password (ADR 0436). The first pass naming an account makes a **pass account**, which has no password and never accepts one.
+_Avoid_: token, SSO, magic link
+
 **Shared publication**:
 A collaboration effort, identified by a stable opaque publication ID, that brings one or more
 ordered source references and one or more ordered participants toward a possible published work.

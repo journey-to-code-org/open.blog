@@ -29,6 +29,7 @@ mod mentions;
 mod notebook_store;
 mod onboarding;
 mod outcomes;
+mod passes;
 mod paths_exchange;
 mod photo;
 mod pinterest;
@@ -1299,6 +1300,8 @@ fn user_command_with(
                 match (u.is_co_writer(), u.is_reserved()) {
                     (true, true) => println!("{}  (co-writer, invited, not joined yet)", u.name),
                     (true, false) => println!("{}  (co-writer)", u.name),
+                    // Made the first time its holder came in with a pass (ADR 0436).
+                    _ if u.is_pass() => println!("{}  (comes in with a pass)", u.name),
                     _ => println!("{}", u.name),
                 }
             }
@@ -1316,6 +1319,11 @@ fn user_command_with(
             }
             if action == "passwd" && !exists {
                 return Err(format!("no user named `{name}`"));
+            }
+            // A pass account has no password and must never gain one (ADR 0436): its holder
+            // comes in through the system that hands out passes, or not at all.
+            if users.find(name).is_some_and(|u| u.is_pass()) {
+                return Err(format!("`{name}` comes in with a pass and has no password. To stop its access, use `openblog user remove {name}`."));
             }
             let password = password()?;
             if action == "add" {

@@ -3935,6 +3935,13 @@ out of date. See `.claude/skills/studio-architecture/SKILL.md`.
 | `share.tellOrSkip` | her | Tell {helper}, or choose Don't share it. | `{helper}` | 80 |
 | `share.unreadable` | her | {product} couldn't read what went to {label}, so it isn't here. | `{product}` `{label}` | 126 |
 | `share.wentOutUnsure` | her | {product} couldn't tell whether it went out. Look at the account. | `{product}` | 130 |
+| `signin.from` | her | You come in to {product} from {place}. | `{product}` `{place}` | 76 |
+| `signin.fromSomewhere` | her | You come in to {product} from somewhere else. | `{product}` | 90 |
+| `signin.goTo` | her | Go to {place} | `{place}` | 40 |
+| `signin.imBack` | her | I'm back in | none | 40 |
+| `signin.notYet` | her | Not yet. Come in from the other tab first, then press this again. | none | 130 |
+| `signin.signedOutFrom` | her | You were signed out. Your words are safe. Open {place} in another tab, come in from there, then come back here. | `{place}` | 222 |
+| `signin.signedOutSomewhere` | her | You were signed out. Your words are safe. Come in again the way you did before, in another tab, then come back here. | none | 232 |
 | `social.accountsLede` | her | Where {product} can post for you. It posts only when you share a post. | `{product}` | 140 |
 | `social.already` | her | {name} is already connected. Use Reconnect on it if it stopped working. | `{name}` | 142 |
 | `social.canTurnOn` | her | {helper} can turn it on. Your site works the same without it. | `{helper}` | 122 |
