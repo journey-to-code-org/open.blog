@@ -165,9 +165,15 @@ export async function asNotSetUp(page) {
 /** Answer `assistant/status` as the real server does, but naming a well-known company. */
 export async function asAnthropic(page) {
   await page.route("**/admin/api/assistant/status", async (route) => {
-    const response = await route.fetch();
-    const json = await response.json();
-    await route.fulfill({ response, json: { ...json, company: "Anthropic", providerType: "anthropic", destination: "https://api.anthropic.com" } });
+    try {
+      const response = await route.fetch();
+      const json = await response.json();
+      await route.fulfill({ response, json: { ...json, company: "Anthropic", providerType: "anthropic", destination: "https://api.anthropic.com" } });
+    } catch (error) {
+      // A test that ends on a reload can close the page while this answer is still on its way.
+      // Nobody is waiting for it then; any other failure is a real one.
+      if (!/has been disposed|has been closed/.test(String(error?.message))) throw error;
+    }
   });
 }
 
