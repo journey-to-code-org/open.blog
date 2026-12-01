@@ -78,7 +78,7 @@ default, so you can edit values in place and delete the ones you do not need.
   "recipes": { "scaling": true, "checklists": true, "timers": true, "cookMode": true, "print": true, "jumpLink": true, "listing": true },
   "knowledgeChecks": { "generationEndpoint": "", "model": "" },
   "paths": { "content": "content", "static": "static", "output": "dist", "themes": "themes", "web": "web" },
-  "admin": { "usersFile": ".openblog/users.json", "sessionHours": 12, "secureCookies": false, "maxUploadMb": 10, "trustedProxies": [], "signInUrl": "" },
+  "admin": { "usersFile": ".openblog/users.json", "sessionHours": 12, "secureCookies": false, "maxUploadMb": 10, "trustedProxies": [], "signInUrl": "", "passes": { "from": "", "fromName": "", "only": false } },
   "publish": { "remote": "origin", "branch": "main", "auto": false, "includeDrafts": false, "paths": ["content", "static", "openblog.json", "themes", ".github"], "pullFirst": true },
   "knowledgeAtlas": { "publish": false },
   "claimEvidence": { "publish": false },
@@ -437,6 +437,12 @@ Settings for the browser editor; see [The admin editor](admin.md).
   straight there, so the owner can type the site's own address and `/admin` to sign in. It must be a
   plain `https://` address; anything else writes no page. Leave it empty when the editor answers
   `/admin` itself, or when your host forwards `/admin` with its own redirect rule.
+- `passes` is for an editor people reach from another system you run, such as a client portal,
+  with no second sign-in ([Signing in with a pass](deploy.md#signing-in-with-a-pass)). Passes
+  work once the server is started with `OPENBLOG_PASS_KEY`. `from` is the `https://` page people
+  come in from and `fromName` what to call it ("your Potomac Solutions portal"); the sign-in
+  screen points there. `only: true` turns the name-and-password sign-in off, so a pass is the
+  only way in.
 
 ## Publish
 

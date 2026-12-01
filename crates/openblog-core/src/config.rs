@@ -836,6 +836,50 @@ pub struct AdminConfig {
     /// sends a visitor there, so the owner can always type the site's own address and `/admin`.
     /// Empty by default: no page is written.
     pub sign_in_url: String,
+    /// Signing in with a pass from another system, such as a client portal (ADR 0436).
+    pub passes: PassConfig,
+}
+
+/// Signing in to the editor with a pass from another system the owner trusts (ADR 0436).
+/// Passes work once the server is started with `OPENBLOG_PASS_KEY`; these settings say where
+/// people get one, and whether a pass is the only way in.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PassConfig {
+    /// The page people come in from (`https://portal.example.com/`), shown on the sign-in
+    /// screen as the place to go. A plain `https://` address; anything else shows no link.
+    pub from: String,
+    /// What to call that place on the sign-in screen: "your Potomac Solutions portal".
+    pub from_name: String,
+    /// `true` turns the name-and-password sign-in off: a pass is the only way in.
+    pub only: bool,
+}
+
+impl PassConfig {
+    /// The address to send people to for a pass, or `None` when unset or not a plain
+    /// `https://` address: nothing that could close an attribute or carry script.
+    pub fn from_address(&self) -> Option<&str> {
+        let url = self.from.trim();
+        let rest = url.strip_prefix("https://")?;
+        let plain = !rest.is_empty()
+            && !rest.starts_with('/')
+            && url.len() <= 300
+            && url
+                .chars()
+                .all(|c| !c.is_whitespace() && !c.is_control() && !"\"'<>`\\".contains(c));
+        plain.then_some(url)
+    }
+
+    /// The name to show for it, kept short and to one line.
+    pub fn from_label(&self) -> String {
+        let name: String = self
+            .from_name
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(80)
+            .collect();
+        name.trim().to_string()
+    }
 }
 
 impl AdminConfig {
@@ -864,6 +908,7 @@ impl Default for AdminConfig {
             max_upload_mb: 10,
             trusted_proxies: Vec::new(),
             sign_in_url: String::new(),
+            passes: PassConfig::default(),
         }
     }
 }

@@ -198,6 +198,19 @@ pub fn run(root: &Path, options: &ServeOptions) -> Result<(), String> {
             display_host(&options.host),
             options.port
         );
+        // Signing in with a pass (ADR 0436): say whether it is on, and why not when a key was
+        // set but can't be used, so nobody waits on passes that will never work.
+        match std::env::var(crate::passes::KEY_VARIABLE) {
+            Ok(_) if crate::passes::key().is_some() => {
+                println!("Passes:        on ({} is set)", crate::passes::KEY_VARIABLE)
+            }
+            Ok(_) => eprintln!(
+                "warning: {} is shorter than {} characters, so passes are off",
+                crate::passes::KEY_VARIABLE,
+                crate::passes::MIN_KEY_BYTES
+            ),
+            Err(_) => {}
+        }
     }
 
     let active = Arc::new(AtomicUsize::new(0));

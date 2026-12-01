@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 
 pub const MIN_PASSWORD_LEN: usize = 12;
 pub const MAX_PASSWORD_LEN: usize = 256;
+/// What a pass account holds in place of a password hash (ADR 0436). Not a hash any password
+/// verifies against.
+pub const PASS_MARKER: &str = "pass:";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UserRecord {
@@ -33,6 +36,9 @@ pub enum AccountKind {
     /// Someone invited to write together: the server lets them reach only the collaboration
     /// routes their reflections authorize (`admin::together`).
     CoWriter,
+    /// An owner-level account that signs in only with a pass from another system (ADR 0436),
+    /// made the first time its holder comes in. It has no password and never accepts one.
+    Pass,
 }
 
 impl UserRecord {
@@ -44,6 +50,11 @@ impl UserRecord {
     /// can never sign in, and it is released when its invitation ends (G112).
     pub fn is_reserved(&self) -> bool {
         self.is_co_writer() && self.hash.is_empty()
+    }
+
+    /// An account that comes in with a pass (ADR 0436), never with a password.
+    pub fn is_pass(&self) -> bool {
+        self.kind == Some(AccountKind::Pass)
     }
 }
 
@@ -112,6 +123,27 @@ impl Users {
             kind: Some(AccountKind::CoWriter),
         });
         Ok(())
+    }
+
+    /// The account a pass names (ADR 0436), made if this is its first time in. Returns what a
+    /// session holds as its credential. That is a random marker, not a password hash: no
+    /// password matches it, and removing the account ends its sessions as for any other.
+    /// Refused when the name already belongs to an account with a password or to a co-writer:
+    /// a pass never opens somebody else's account.
+    pub fn enter_with_pass(&mut self, name: &str) -> Result<(String, bool), String> {
+        match self.find(name) {
+            Some(user) if user.is_pass() && !user.hash.is_empty() => Ok((user.hash.clone(), false)),
+            Some(_) => Err(format!("`{name}` is an account with its own sign-in")),
+            None => {
+                let hash = format!("{PASS_MARKER}{}", random_token()?);
+                self.users.push(UserRecord {
+                    name: name.to_string(),
+                    hash: hash.clone(),
+                    kind: Some(AccountKind::Pass),
+                });
+                Ok((hash, true))
+            }
+        }
     }
 
     pub fn remove(&mut self, name: &str) -> bool {

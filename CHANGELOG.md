@@ -5,6 +5,13 @@ All notable changes to open.blog are recorded here. Releases follow
 
 ## [Unreleased]
 
+- Signing in with a pass (ADR 0436): another system you run, such as a client portal, can send
+  someone straight into the editor with no second password. It signs a short, single-use pass with
+  a key both sides hold (`OPENBLOG_PASS_KEY`) and sends the browser to `/admin/enter?pass=…`; the
+  first pass naming an account makes it, with no password. `admin.passes.only` turns the
+  name-and-password sign-in off, so that system is the only way in, and Studio's sign-in screen
+  points to `admin.passes.from` in place of the form. With no key set, nothing changes. See
+  [Signing in with a pass](docs/deploy.md#signing-in-with-a-pass).
 - Publish: a blog kept in a folder of a larger repository (`notes/` beside a website) now publishes.
   Git lists changes from the top of the repository (`notes/content/...`) while Publish compared them
   with the blog's own folders (`content`), so it always found nothing to commit. Publish now takes the

@@ -576,6 +576,10 @@ pub fn preflight(state: &AppState, req: &Request) -> Result<usize, Response> {
         if name == "login" || name == together::JOIN {
             return Ok(MAX_LOGIN_BODY);
         }
+        // How to sign in here is asked before anyone has (ADR 0436); it reads no body.
+        if name == SIGN_IN_WAYS {
+            return Ok(0);
+        }
         let session = authenticate(state, req).map_err(secured)?;
         // A co-writer sign-in (Studio R14 G110) is refused before any body is read.
         if session.co_writer && !together::co_writer_may(&req.method, name) {
@@ -662,6 +666,10 @@ fn route(state: &AppState, req: &Request) -> Response {
     }
     if !req.is_read_only() {
         return Response::error(405, "Method not allowed");
+    }
+    // Coming in with a pass from another system (ADR 0436).
+    if path == ENTER_PATH {
+        return enter(state, req, crate::passes::key().as_deref(), unix_now());
     }
     if path == "/admin/studio" || path.starts_with("/admin/studio/") {
         return studio_file(path);
@@ -836,6 +844,9 @@ fn secured(response: Response) -> Response {
 fn api(state: &AppState, req: &Request, name: &str) -> Response {
     if name == "login" {
         return login(state, req);
+    }
+    if name == SIGN_IN_WAYS {
+        return sign_in_ways(state, req);
     }
     if name == together::JOIN {
         return together::coded(together::join(state, req));
@@ -3862,6 +3873,10 @@ fn login(state: &AppState, req: &Request) -> Response {
         return r;
     }
     let config = site::load_config(&state.root).unwrap_or_default();
+    // Where a pass is the only way in (ADR 0436), no name and password is ever checked.
+    if config.admin.passes.only {
+        return passes_only();
+    }
     let users = match Users::load(&state.root.join(&config.admin.users_file)) {
         Ok(u) => u,
         Err(e) => return Response::error(500, &e),
@@ -3902,8 +3917,9 @@ fn login(state: &AppState, req: &Request) -> Response {
     };
     std::thread::sleep(delay);
 
-    // Always verify against *some* hash so timing does not reveal valid usernames.
-    let record = users.find(&username);
+    // Always verify against *some* hash so timing does not reveal valid usernames. A pass
+    // account (ADR 0436) has no password: it is checked like a name nobody has.
+    let record = users.find(&username).filter(|r| !r.is_pass());
     let ok = auth::verify_password(
         record
             .map(|r| r.hash.as_str())
@@ -3934,6 +3950,163 @@ fn login(state: &AppState, req: &Request) -> Response {
     Response::json(
         200,
         &json!({ "user": username, "csrf": session.csrf, "now": clock::now().rfc3339() }),
+    )
+    .with_header(
+        "Set-Cookie",
+        &session_cookie(&token, ttl.as_secs(), config.admin.secure_cookies),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Signing in with a pass (ADR 0436)
+// ---------------------------------------------------------------------------
+
+/// Where another system sends someone with a pass: `/admin/enter?pass=...`.
+pub(crate) const ENTER_PATH: &str = "/admin/enter";
+
+/// The API route that says how sign-in works here, asked before anyone has signed in.
+const SIGN_IN_WAYS: &str = "sign-in";
+
+fn unix_now() -> u64 {
+    u64::try_from(clock::now().unix()).unwrap_or(0)
+}
+
+/// The answer to a name and password where a pass is the only way in.
+fn passes_only() -> Response {
+    Response::json(
+        403,
+        &json!({ "error": "This site is opened from somewhere else. Go there to come in.", "code": "passes-only" }),
+    )
+}
+
+/// How sign-in works here: whether a name and password is taken, and where people come in
+/// from when it isn't. Nothing in it is secret, and Studio's sign-in screen needs it first.
+fn sign_in_ways(state: &AppState, req: &Request) -> Response {
+    if req.method != "GET" {
+        return Response::error(405, "Use GET");
+    }
+    let config = site::load_config(&state.root).unwrap_or_default();
+    let passes = &config.admin.passes;
+    Response::json(
+        200,
+        &json!({
+            "password": !passes.only,
+            "from": passes.from_address(),
+            "fromName": passes.from_label(),
+        }),
+    )
+}
+
+/// A small page of Studio's own, for the two moments a pass ends in: in, or refused. It runs
+/// no script and loads nothing. `refresh` sends the browser on to Studio.
+fn enter_page(status: u16, title: &str, body: &str, refresh: bool) -> Response {
+    let html = format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"robots\" content=\"noindex\">\n{}<title>{title}</title>\n</head>\n<body>\n<main>\n<h1>{title}</h1>\n{body}\n</main>\n</body>\n</html>\n",
+        if refresh {
+            format!("<meta http-equiv=\"refresh\" content=\"0; url={STUDIO_HOME}\">\n")
+        } else {
+            String::new()
+        }
+    );
+    Response::new(status, "text/html; charset=utf-8", html.into_bytes())
+        // The address held a pass: it is never sent on as a referrer, and never kept.
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("Cache-Control", "no-store")
+}
+
+/// Every refusal reads the same to the person holding the pass; the reason goes to the log.
+fn enter_refused(config: &SiteConfig, client: &str, why: &str) -> Response {
+    eprintln!("admin: a pass from {client} was refused: {why}");
+    let back = match config.admin.passes.from_address() {
+        Some(address) => {
+            let name = config.admin.passes.from_label();
+            format!(
+                "<p><a href=\"{}\" rel=\"noreferrer\">Go back to {}</a> and open it again.</p>",
+                openblog_core::escape::attr(address),
+                openblog_core::escape::text(if name.is_empty() {
+                    "where you came from"
+                } else {
+                    &name
+                }),
+            )
+        }
+        None => "<p>Go back to where you came from and open it again.</p>".to_string(),
+    };
+    enter_page(
+        403,
+        "That link no longer works",
+        &format!("<p>Links into this editor work once, for a couple of minutes.</p>\n{back}"),
+        false,
+    )
+}
+
+/// Signs someone in who arrives with a pass (ADR 0436): checks it, takes it so it can't be
+/// used twice, makes the account on a first visit, and starts a session.
+///
+/// The session cookie is `SameSite=Strict`, and this request came from another site, so the
+/// browser would not send the new cookie along a redirect. The answer is a page of this
+/// site's own that moves on to Studio, which makes the next request a same-site one.
+fn enter(state: &AppState, req: &Request, key: Option<&[u8]>, now: u64) -> Response {
+    let config = site::load_config(&state.root).unwrap_or_default();
+    let client = client_ip(&config, req);
+    let Some(key) = key else {
+        // Passes are off: the address behaves as any other old Admin address does.
+        return Response::new(302, "text/plain; charset=utf-8", Vec::new())
+            .with_header("Location", STUDIO_HOME);
+    };
+    // The same limit as wrong passwords, so passes can't be guessed at from one place.
+    let ip_key = format!("ip:{client}");
+    if let Err(wait) = lock(&state.throttle).reserve(&ip_key) {
+        return Response::error(
+            429,
+            &format!("Too many tries. Try again in {wait} seconds."),
+        )
+        .with_header("Retry-After", &wait.to_string());
+    }
+    let pass = req.query.get("pass").map(String::as_str).unwrap_or("");
+    let host = req.header("host").unwrap_or("");
+    let claims = match crate::passes::verify(key, pass, host, now) {
+        Ok(claims) => claims,
+        Err(refusal) => return enter_refused(&config, &client, refusal.word()),
+    };
+    if !lock(crate::passes::taken()).take(&claims, now) {
+        return enter_refused(&config, &client, crate::passes::Refusal::Used.word());
+    }
+    let users_path = state.root.join(&config.admin.users_file);
+    let credential = {
+        // One at a time, so two first visits can't both add the account.
+        let _guard = lock(crate::passes::accounts());
+        let mut users = match Users::load(&users_path) {
+            Ok(users) => users,
+            Err(e) => return Response::error(500, &e),
+        };
+        match users.enter_with_pass(&claims.user) {
+            Ok((credential, false)) => credential,
+            Ok((credential, true)) => {
+                if let Err(e) = users.save(&users_path) {
+                    return Response::error(500, &e);
+                }
+                eprintln!(
+                    "admin: made an account for '{}', who came in with a pass",
+                    claims.user
+                );
+                credential
+            }
+            Err(e) => return enter_refused(&config, &client, &e),
+        }
+    };
+    lock(&state.throttle).clear(&ip_key);
+    let ttl = Duration::from_secs(u64::from(config.admin.session_hours.clamp(1, 24 * 30)) * 3600);
+    let token = match lock(&state.sessions).create(&claims.user, &credential, ttl) {
+        Ok((token, _)) => token,
+        Err(e) => return Response::error(500, &e),
+    };
+    eprintln!("admin: '{}' came in with a pass from {client}", claims.user);
+    enter_page(
+        200,
+        "Opening your editor",
+        &format!("<p><a href=\"{STUDIO_HOME}\">Open your editor</a></p>"),
+        true,
     )
     .with_header(
         "Set-Cookie",
@@ -23093,6 +23266,7 @@ mod tests {
     mod landing_routes;
     mod look_routes;
     mod onboarding_routes;
+    mod pass_routes;
     mod piece_routes;
     mod post_settings_routes;
     mod proof_routes;

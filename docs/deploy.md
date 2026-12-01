@@ -643,3 +643,61 @@ fails the build instead of overwriting it. Pages support `aliases` too.
 
 Changing `postPath` moves every post at once; add an alias for the old address to each
 post you care about, or keep `postPath` as it was.
+
+## Signing in with a pass
+
+If people already sign in somewhere you run, such as a client portal, that place can send them
+straight into the editor with no second password
+([ADR 0436](adr/0436-a-pass-from-another-system-signs-someone-in-to-the-editor.md)). It hands each
+person a **pass**: a short note, signed with a key only it and the editor hold, good once and for
+two minutes.
+
+1. Make a long random key, 32 characters or more, and give it to both sides. On the editor it is
+   the environment variable `OPENBLOG_PASS_KEY`. Keep it out of `openblog.json` and out of git; it
+   is as sensitive as an owner's password.
+2. Say where people come from, and whether that is the only way in:
+
+   ```jsonc
+   "admin": {
+     "passes": {
+       "from": "https://portal.example.com/",
+       "fromName": "your Example portal",
+       "only": true      // no name-and-password sign-in at all
+     }
+   }
+   ```
+
+3. The other system sends the person's browser to
+   `https://<the editor>/admin/enter?pass=<pass>`.
+
+A pass is `v1.<claims>.<signature>`. The claims are JSON, base64url without padding:
+
+| Claim | What it is |
+| --- | --- |
+| `aud` | The editor's host as visitors type it, like `studio.example.com` |
+| `exp` | When the pass stops working, in seconds since 1970. At most two minutes ahead |
+| `jti` | A random id, 16 to 128 letters, digits, `-` or `_`. The editor takes each id once |
+| `sub` | The account to sign in as: 1 to 32 lowercase letters, digits, `.`, `_` or `-` |
+
+The signature is HMAC-SHA256 of the text `v1.<claims>` under the key, base64url without padding. In
+Node:
+
+```js
+import { createHmac, randomBytes } from "node:crypto";
+const claims = Buffer.from(JSON.stringify({
+  aud: "studio.example.com",
+  exp: Math.floor(Date.now() / 1000) + 60,
+  jti: randomBytes(16).toString("hex"),
+  sub: "dale-elk",
+})).toString("base64url");
+const pass = `v1.${claims}.${createHmac("sha256", key).update(`v1.${claims}`).digest("base64url")}`;
+```
+
+The first pass naming an account makes it. `openblog user list` shows it as "comes in with a
+pass"; it has no password and can't be given one. It reaches what an owner reaches.
+`openblog user remove <name>` ends its access at once. A pass never opens an account that signs in
+with a password: one naming such an account is refused.
+
+With `only: true`, keep no password accounts you rely on: nobody can use them. To get in without
+the other system (it is down, or you are setting things up), turn `only` off, restart, and sign in
+with a password account as usual.

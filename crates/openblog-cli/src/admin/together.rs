@@ -83,10 +83,15 @@ pub(crate) const CO_WRITER_ROUTES: &[(&str, &str)] = &[
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const OWNER_ROUTES: &[(&str, &str)] = include!("together_owner_routes.in");
 
-/// Routes answered before any session exists. `join` checks its own token and throttles.
+/// Routes answered before any session exists. `join` checks its own token and throttles;
+/// `sign-in` only says how sign-in works here (ADR 0436) and reads nothing.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const NO_SESSION_ROUTES: &[(&str, &str)] =
-    &[("POST", "login"), ("GET", JOIN), ("POST", JOIN)];
+pub(crate) const NO_SESSION_ROUTES: &[(&str, &str)] = &[
+    ("POST", "login"),
+    ("GET", "sign-in"),
+    ("GET", JOIN),
+    ("POST", JOIN),
+];
 
 /// Every code a collaboration answer can carry (G117), so Studio's `togetherProblem` can be tested
 /// against the whole list: a code added here and not there fails its test.

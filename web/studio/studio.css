@@ -101,6 +101,10 @@ a:not([class]) { color: var(--studio-damson); text-underline-offset: 0.2em; }
 .studio-signin-form { width: min(28rem, 100%); display: grid; gap: var(--space-4); padding: var(--space-6) var(--space-5); background: var(--studio-flour-lift); border: 1px solid var(--studio-linen); border-radius: var(--radius); box-sizing: border-box; }
 .studio-title { margin: 0; font-family: var(--font-writing); font-size: var(--text-xl); }
 .studio-lede { margin: 0; color: var(--studio-ink-soft); }
+/* Where a site is opened from somewhere else (ADR 0436): the way there, in place of the form. */
+.studio-signin-link { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; padding: 0 var(--space-4); border-radius: var(--radius); background: var(--primary); color: var(--primary-foreground); font-weight: 600; text-decoration: none; }
+.studio-signin-link:hover { text-decoration: underline; }
+.studio-signin-link:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
 .studio-help { margin: 0; font-size: var(--text-sm); color: var(--studio-ink-soft); }
 .studio-meta { margin: 0; color: var(--studio-ink-soft); font-size: var(--text-sm); }
 
