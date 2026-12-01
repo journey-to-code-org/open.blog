@@ -5,6 +5,8 @@ All notable changes to open.blog are recorded here. Releases follow
 
 ## [Unreleased]
 
+## [0.59.0] - 2026-12-01
+
 - Signing in with a pass (ADR 0436): another system you run, such as a client portal, can send
   someone straight into the editor with no second password. It signs a short, single-use pass with
   a key both sides hold (`OPENBLOG_PASS_KEY`) and sends the browser to `/admin/enter?pass=…`; the
