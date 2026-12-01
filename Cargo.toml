@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.58.0"
+version = "0.59.0"
 edition = "2021"
 # Merman, the diagram renderer, needs 1.95 (ADR 0416).
 rust-version = "1.95"
