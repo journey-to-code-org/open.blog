@@ -55,7 +55,7 @@ the domain term; "Writing together" is Studio's name for it.
 _Avoid_: Guest Admin, limited Admin user, reader account
 
 **Pass**:
-A short, single-use note, signed with a key the editor shares with another system the owner trusts (a client portal), that signs one person in to the editor with no password (ADR 0436). The first pass naming an account makes a **pass account**, which has no password and never accepts one.
+A short, single-use note, signed with a key the editor shares with another system the owner trusts (a client portal), that signs one person in to the editor with no password (ADR 0436). The first pass naming an account makes a **pass account**, which has no password and never accepts one. A pass is checked with the shared key, or with the other system's public key from a key set it publishes (ADR 0437).
 _Avoid_: token, SSO, magic link
 
 **Shared publication**:

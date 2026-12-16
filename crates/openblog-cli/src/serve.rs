@@ -211,6 +211,27 @@ pub fn run(root: &Path, options: &ServeOptions) -> Result<(), String> {
             ),
             Err(_) => {}
         }
+        // The other system's public keys (ADR 0437): read now, so the first pass doesn't wait,
+        // and so a wrong address is found at start.
+        match crate::passes::keys_url_from(std::env::var(crate::passes::KEYS_VARIABLE).ok()) {
+            Ok(None) => {}
+            Err(why) => eprintln!("warning: {why}, so passes signed with a public key are off"),
+            Ok(Some(_)) => {
+                if let Some(keys) = crate::passes::public_keys() {
+                    match keys.refresh(u64::try_from(crate::clock::now().unix()).unwrap_or(0)) {
+                        Ok(count) => println!(
+                            "Passes:        on, with {count} public key{} from {}",
+                            if count == 1 { "" } else { "s" },
+                            keys.url()
+                        ),
+                        Err(why) => eprintln!(
+                            "warning: couldn't read the pass keys at {} ({why}); passes signed with a public key work once it can",
+                            keys.url()
+                        ),
+                    }
+                }
+            }
+        }
     }
 
     let active = Arc::new(AtomicUsize::new(0));

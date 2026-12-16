@@ -13,11 +13,18 @@
 //! - `jti`: a random id. A pass is taken once; the same id is refused again.
 //! - `sub`: the account to sign in as, a name this server would accept for a login.
 //!
+//! A second kind of pass (ADR 0437) is checked with the other system's public key instead of a
+//! shared one: `v2.<kid>.<claims>.<signature>`, the same claims, signed with Ed25519 over
+//! `v2.<kid>.<claims>`. The editor reads the public keys from a JSON Web Key Set the other system
+//! publishes at `OPENBLOG_PASS_KEYS`, and holds nothing that could sign a pass.
+//!
 //! This module only decides whether a pass is good. Making the account and the session is
 //! `admin::enter`'s job.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -41,6 +48,21 @@ const CLOCK_SLACK_SECS: u64 = 10;
 
 /// The longest pass read at all. A real one is under 400 bytes.
 pub const MAX_PASS_BYTES: usize = 1024;
+
+/// The environment variable naming where the other system publishes its public keys (ADR 0437).
+/// Beside the shared key, not in `openblog.json`: it decides who may come in.
+pub const KEYS_VARIABLE: &str = "OPENBLOG_PASS_KEYS";
+
+/// A key set is read again for an unknown key at most this often, so made-up key names can't make
+/// the editor ask over and over.
+const REFETCH_SECS: u64 = 60;
+
+/// The most of a key set read, and the most keys kept from it.
+const MAX_KEY_SET_BYTES: u64 = 64 * 1024;
+const MAX_KEYS: usize = 20;
+
+/// How long reading the key set may take.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What a good pass says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +93,8 @@ pub enum Refusal {
     Name,
     /// Already used once.
     Used,
+    /// A `v2` pass signed with a key this editor doesn't have, or the kind of pass it isn't set up for.
+    UnknownKey,
 }
 
 impl Refusal {
@@ -84,6 +108,7 @@ impl Refusal {
             Refusal::TooLong => "lasts too long",
             Refusal::Name => "names an account that is not allowed",
             Refusal::Used => "already used",
+            Refusal::UnknownKey => "signed with a key this editor doesn't know",
         }
     }
 }
@@ -140,7 +165,11 @@ pub fn verify(key: &[u8], pass: &str, host: &str, now: u64) -> Result<Claims, Re
     // `verify_slice` compares in constant time.
     mac.verify_slice(&signature)
         .map_err(|_| Refusal::Signature)?;
+    check_claims(claims, host, now)
+}
 
+/// What every kind of pass says, read only once its signature has been checked.
+fn check_claims(claims: &str, host: &str, now: u64) -> Result<Claims, Refusal> {
     let bytes = URL_SAFE_NO_PAD
         .decode(claims)
         .map_err(|_| Refusal::Malformed)?;
@@ -170,6 +199,236 @@ pub fn verify(key: &[u8], pass: &str, host: &str, now: u64) -> Result<Claims, Re
         id: wire.jti,
         expires: wire.exp,
     })
+}
+
+/// A key's name, as a pass and a key set give it.
+fn valid_kid(kid: &str) -> bool {
+    (1..=64).contains(&kid.len())
+        && kid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The public keys a `v2` pass is checked with, by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeySet {
+    keys: HashMap<String, [u8; 32]>,
+}
+
+#[derive(Deserialize)]
+struct WireSet {
+    keys: Vec<serde_json::Value>,
+}
+
+impl KeySet {
+    /// The Ed25519 keys in a JSON Web Key Set. Any other kind of key is left out; a set with no
+    /// Ed25519 key at all, or that isn't a key set, is refused.
+    pub fn parse(bytes: &[u8]) -> Result<KeySet, String> {
+        let wire: WireSet =
+            serde_json::from_slice(bytes).map_err(|_| "it isn't a JSON Web Key Set".to_string())?;
+        let mut keys = HashMap::new();
+        for key in wire.keys.iter().take(MAX_KEYS) {
+            let field = |name: &str| key.get(name).and_then(|value| value.as_str());
+            if field("kty") != Some("OKP") || field("crv") != Some("Ed25519") {
+                continue;
+            }
+            if field("alg").is_some_and(|alg| alg != "EdDSA")
+                || field("use").is_some_and(|u| u != "sig")
+            {
+                continue;
+            }
+            let (Some(kid), Some(x)) = (field("kid"), field("x")) else {
+                continue;
+            };
+            let Ok(public) = URL_SAFE_NO_PAD.decode(x) else {
+                continue;
+            };
+            if let (true, Ok(public)) = (valid_kid(kid), <[u8; 32]>::try_from(public.as_slice())) {
+                keys.insert(kid.to_string(), public);
+            }
+        }
+        if keys.is_empty() {
+            return Err("it has no Ed25519 key".to_string());
+        }
+        Ok(KeySet { keys })
+    }
+
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    fn has(&self, kid: &str) -> bool {
+        self.keys.contains_key(kid)
+    }
+}
+
+/// The key a `v2` pass names, or `None` when it isn't one.
+fn kid_of(pass: &str) -> Option<&str> {
+    let mut parts = pass.split('.');
+    match (parts.next(), parts.next()) {
+        (Some("v2"), Some(kid)) if valid_kid(kid) => Some(kid),
+        _ => None,
+    }
+}
+
+/// Checks a `v2` pass against a key set (ADR 0437): its shape, its Ed25519 signature with the key
+/// it names, then the same claims as a `v1` pass.
+pub fn verify_signed(keys: &KeySet, pass: &str, host: &str, now: u64) -> Result<Claims, Refusal> {
+    if pass.len() > MAX_PASS_BYTES {
+        return Err(Refusal::Malformed);
+    }
+    let mut parts = pass.split('.');
+    let (Some("v2"), Some(kid), Some(claims), Some(signature), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return Err(Refusal::Malformed);
+    };
+    if !valid_kid(kid) {
+        return Err(Refusal::Malformed);
+    }
+    let signature = URL_SAFE_NO_PAD
+        .decode(signature)
+        .map_err(|_| Refusal::Malformed)?;
+    let public = keys.keys.get(kid).ok_or(Refusal::UnknownKey)?;
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public)
+        .verify(format!("v2.{kid}.{claims}").as_bytes(), &signature)
+        .map_err(|_| Refusal::Signature)?;
+    check_claims(claims, host, now)
+}
+
+/// Reads a key set's address. `None` for nothing set, an error for one that can't be used.
+pub fn keys_url_from(value: Option<String>) -> Result<Option<String>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let typed = value.trim();
+    if typed.is_empty() {
+        return Ok(None);
+    }
+    let parsed = url::Url::parse(typed).map_err(|_| format!("{KEYS_VARIABLE} isn't an address"))?;
+    if parsed.scheme() != "https"
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.fragment().is_some()
+        || typed.len() > 500
+    {
+        return Err(format!(
+            "{KEYS_VARIABLE} must be an https:// address with no user name, password or #"
+        ));
+    }
+    Ok(Some(parsed.to_string()))
+}
+
+/// Reads a key set from its address.
+pub type Fetch = Box<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
+
+/// The other system's public keys, read from its address when the editor starts, and again when
+/// a pass names a key it doesn't have, at most once a minute (ADR 0437).
+pub struct PublicKeys {
+    url: String,
+    fetch: Fetch,
+    state: Mutex<KeysState>,
+}
+
+#[derive(Default)]
+struct KeysState {
+    set: KeySet,
+    /// When it was last asked, seconds since 1970.
+    asked: Option<u64>,
+}
+
+impl PublicKeys {
+    pub fn new(url: String, fetch: Fetch) -> PublicKeys {
+        PublicKeys {
+            url,
+            fetch,
+            state: Mutex::new(KeysState::default()),
+        }
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// Reads the key set now. Keys already read stay when it can't be: the reason is answered,
+    /// for the log.
+    pub fn refresh(&self, now: u64) -> Result<usize, String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.refresh_locked(&mut state, now)
+    }
+
+    fn refresh_locked(&self, state: &mut KeysState, now: u64) -> Result<usize, String> {
+        state.asked = Some(now);
+        let set = (self.fetch)(&self.url).and_then(|bytes| KeySet::parse(&bytes))?;
+        state.set = set;
+        Ok(state.set.len())
+    }
+
+    /// Checks a `v2` pass, reading the key set again first when the pass names a key it doesn't
+    /// have and it wasn't read in the last minute.
+    pub fn verify(&self, pass: &str, host: &str, now: u64) -> Result<Claims, Refusal> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(kid) = kid_of(pass) {
+            let recent = state
+                .asked
+                .is_some_and(|asked| now < asked.saturating_add(REFETCH_SECS));
+            if !state.set.has(kid) && !recent {
+                if let Err(why) = self.refresh_locked(&mut state, now) {
+                    eprintln!("admin: couldn't read the pass keys at {}: {why}", self.url);
+                }
+            }
+        }
+        verify_signed(&state.set, pass, host, now)
+    }
+}
+
+/// Reads a key set from the public internet: https, no redirects, five seconds, 64 KB at most.
+pub fn fetch_keys(url: &str) -> Result<Vec<u8>, String> {
+    let config = ureq::config::Config::builder()
+        .timeout_global(Some(FETCH_TIMEOUT))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .proxy(None)
+        .build();
+    let agent = crate::safe_http::public_agent(config, crate::safe_http::PublicResolver::default());
+    let mut response = agent
+        .get(url)
+        .header("Accept", "application/json")
+        .call()
+        .map_err(|_| "it couldn't be reached".to_string())?;
+    let status = response.status().as_u16();
+    if status != 200 {
+        return Err(format!("it answered {status}"));
+    }
+    let mut bytes = Vec::new();
+    response
+        .body_mut()
+        .as_reader()
+        .take(MAX_KEY_SET_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "it couldn't be read".to_string())?;
+    if bytes.len() as u64 > MAX_KEY_SET_BYTES {
+        return Err("it is too large to be a key set".to_string());
+    }
+    Ok(bytes)
+}
+
+/// This server's public keys, when `OPENBLOG_PASS_KEYS` names a usable address. Read once at
+/// the first ask; `serve` asks at start.
+pub fn public_keys() -> Option<&'static PublicKeys> {
+    static KEYS: OnceLock<Option<PublicKeys>> = OnceLock::new();
+    KEYS.get_or_init(|| {
+        keys_url_from(std::env::var(KEYS_VARIABLE).ok())
+            .ok()
+            .flatten()
+            .map(|url| PublicKeys::new(url, Box::new(fetch_keys)))
+    })
+    .as_ref()
 }
 
 /// The passes already taken, kept until each would have expired anyway.
@@ -222,6 +481,39 @@ pub fn sign(key: &[u8], host: &str, user: &str, id: &str, expires: u64) -> Strin
         "v1.{claims}.{}",
         URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
     )
+}
+
+/// Makes a `v2` pass, for tests: in real use the other system does, with its private key.
+#[cfg(test)]
+pub fn sign_v2(
+    key: &ring::signature::Ed25519KeyPair,
+    kid: &str,
+    host: &str,
+    user: &str,
+    id: &str,
+    expires: u64,
+) -> String {
+    let claims = URL_SAFE_NO_PAD.encode(
+        serde_json::json!({ "aud": host, "exp": expires, "jti": id, "sub": user }).to_string(),
+    );
+    let signature = key.sign(format!("v2.{kid}.{claims}").as_bytes());
+    format!(
+        "v2.{kid}.{claims}.{}",
+        URL_SAFE_NO_PAD.encode(signature.as_ref())
+    )
+}
+
+/// A key pair and the key set that publishes its public half, for tests.
+#[cfg(test)]
+pub fn test_key(seed: u8, kid: &str) -> (ring::signature::Ed25519KeyPair, Vec<u8>) {
+    use ring::signature::KeyPair;
+    let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[seed; 32])
+        .expect("a 32-byte seed is a key");
+    let set = serde_json::json!({ "keys": [{
+        "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": kid,
+        "x": URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
+    }] });
+    (pair, set.to_string().into_bytes())
 }
 
 #[cfg(test)]
@@ -351,5 +643,224 @@ mod tests {
         assert!(key_from(None).is_none());
         assert!(key_from(Some("short".into())).is_none());
         assert!(key_from(Some("x".repeat(MIN_KEY_BYTES))).is_some());
+    }
+
+    fn signed(seed: u8, kid: &str) -> (KeySet, String) {
+        let (pair, set) = test_key(seed, kid);
+        let pass = sign_v2(&pair, kid, "studio.example.com", "dale-elk", ID, NOW + 60);
+        (KeySet::parse(&set).unwrap(), pass)
+    }
+
+    #[test]
+    fn a_v2_pass_is_checked_with_the_public_key_it_names() {
+        let (keys, pass) = signed(7, "hq-1");
+        let claims = verify_signed(&keys, &pass, "studio.example.com", NOW).unwrap();
+        assert_eq!(claims.user, "dale-elk");
+        assert_eq!(claims.id, ID);
+        // The same rules as a v1 pass: one host, a short time.
+        assert_eq!(
+            verify_signed(&keys, &pass, "other.example.com", NOW),
+            Err(Refusal::Audience)
+        );
+        assert_eq!(
+            verify_signed(&keys, &pass, "studio.example.com", NOW + 71),
+            Err(Refusal::Expired)
+        );
+    }
+
+    #[test]
+    fn a_v2_pass_signed_with_another_key_or_changed_is_refused() {
+        let (keys, _) = signed(7, "hq-1");
+        // Another system's key, published under the same name.
+        let (other, _) = test_key(8, "hq-1");
+        let forged = sign_v2(
+            &other,
+            "hq-1",
+            "studio.example.com",
+            "dale-elk",
+            ID,
+            NOW + 60,
+        );
+        assert_eq!(
+            verify_signed(&keys, &forged, "studio.example.com", NOW),
+            Err(Refusal::Signature)
+        );
+        // A key the set doesn't have.
+        let (stranger, _) = test_key(9, "hq-2");
+        let unknown = sign_v2(
+            &stranger,
+            "hq-2",
+            "studio.example.com",
+            "dale-elk",
+            ID,
+            NOW + 60,
+        );
+        assert_eq!(
+            verify_signed(&keys, &unknown, "studio.example.com", NOW),
+            Err(Refusal::UnknownKey)
+        );
+        // A good signature moved to other claims, or to another key's name.
+        let (_, pass) = signed(7, "hq-1");
+        let parts: Vec<&str> = pass.split('.').collect();
+        let other_claims = URL_SAFE_NO_PAD.encode(
+            serde_json::json!({ "aud": "studio.example.com", "exp": NOW + 60, "jti": ID, "sub": "mikey" }).to_string(),
+        );
+        let moved = format!("v2.hq-1.{other_claims}.{}", parts[3]);
+        assert_eq!(
+            verify_signed(&keys, &moved, "studio.example.com", NOW),
+            Err(Refusal::Signature)
+        );
+        // A v1 pass is not a v2 pass, whatever it carries.
+        assert_eq!(
+            verify_signed(&keys, &good(), "studio.example.com", NOW),
+            Err(Refusal::Malformed)
+        );
+        for bad in [
+            "v2",
+            "v2.hq-1.abc",
+            "v2.hq-1.abc.def.ghi",
+            "v2.bad kid.abc.def",
+            "v2..abc.def",
+        ] {
+            assert_eq!(
+                verify_signed(&keys, bad, "studio.example.com", NOW),
+                Err(Refusal::Malformed),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_set_keeps_only_ed25519_signing_keys() {
+        let (pair, _) = test_key(7, "hq-1");
+        use ring::signature::KeyPair;
+        let x = URL_SAFE_NO_PAD.encode(pair.public_key().as_ref());
+        let set = serde_json::json!({ "keys": [
+            { "kty": "OKP", "crv": "Ed25519", "kid": "plain", "x": x },
+            { "kty": "OKP", "crv": "X25519", "kid": "exchange", "x": x },
+            { "kty": "RSA", "kid": "rsa", "n": "abc", "e": "AQAB" },
+            { "kty": "OKP", "crv": "Ed25519", "kid": "for-encrypting", "use": "enc", "x": x },
+            { "kty": "OKP", "crv": "Ed25519", "kid": "other-alg", "alg": "ES256", "x": x },
+            { "kty": "OKP", "crv": "Ed25519", "kid": "short", "x": "AAAA" },
+            { "kty": "OKP", "crv": "Ed25519", "kid": "bad name!", "x": x },
+            { "kty": "OKP", "crv": "Ed25519", "x": x },
+        ] });
+        let keys = KeySet::parse(set.to_string().as_bytes()).unwrap();
+        assert_eq!(keys.len(), 1);
+        assert!(keys.has("plain"));
+        assert!(KeySet::parse(b"{\"keys\":[]}").is_err());
+        assert!(KeySet::parse(b"not json").is_err());
+        assert!(KeySet::parse(b"[]").is_err());
+    }
+
+    #[test]
+    fn the_key_set_address_is_https_and_nothing_else() {
+        assert_eq!(keys_url_from(None), Ok(None));
+        assert_eq!(keys_url_from(Some("  ".into())), Ok(None));
+        assert_eq!(
+            keys_url_from(Some(
+                " https://hq.example.com/.well-known/keys.json ".into()
+            )),
+            Ok(Some("https://hq.example.com/.well-known/keys.json".into()))
+        );
+        for bad in [
+            "http://hq.example.com/keys.json",
+            "https://user:pw@hq.example.com/k",
+            "https://hq.example.com/k#x",
+            "file:///etc/passwd",
+            "hq.example.com/keys.json",
+        ] {
+            assert!(keys_url_from(Some(bad.into())).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_key_set_is_read_again_for_an_unknown_key_at_most_once_a_minute() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let (first, first_set) = test_key(7, "hq-1");
+        let (second, second_set) = test_key(8, "hq-2");
+        let serving = Arc::new(Mutex::new(first_set));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (serve, count) = (serving.clone(), asked.clone());
+        let keys = PublicKeys::new(
+            "https://hq.example.com/keys.json".into(),
+            Box::new(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Ok(serve.lock().unwrap().clone())
+            }),
+        );
+        assert_eq!(keys.refresh(NOW), Ok(1));
+        let pass = |pair: &ring::signature::Ed25519KeyPair, kid: &str, id: &str| {
+            sign_v2(pair, kid, "studio.example.com", "dale-elk", id, NOW + 120)
+        };
+        assert!(keys
+            .verify(
+                &pass(&first, "hq-1", "first-pass-00000001"),
+                "studio.example.com",
+                NOW + 10
+            )
+            .is_ok());
+        // The other system moves to a new key. Inside the minute, the set isn't asked again.
+        *serving.lock().unwrap() = second_set;
+        assert_eq!(
+            keys.verify(
+                &pass(&second, "hq-2", "second-pass-0000001"),
+                "studio.example.com",
+                NOW + 30
+            ),
+            Err(Refusal::UnknownKey)
+        );
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        // After it, a pass with the new key reads the set again and works on the first try.
+        assert!(keys
+            .verify(
+                &pass(&second, "hq-2", "second-pass-0000002"),
+                "studio.example.com",
+                NOW + 61
+            )
+            .is_ok());
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        // A known key never asks.
+        assert!(keys
+            .verify(
+                &pass(&second, "hq-2", "second-pass-0000003"),
+                "studio.example.com",
+                NOW + 200 - 120
+            )
+            .is_ok());
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn keys_already_read_still_work_when_the_set_cant_be_read() {
+        let (pair, set) = test_key(7, "hq-1");
+        let up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let flag = up.clone();
+        let keys = PublicKeys::new(
+            "https://hq.example.com/keys.json".into(),
+            Box::new(move |_| {
+                if flag.load(std::sync::atomic::Ordering::SeqCst) {
+                    Ok(set.clone())
+                } else {
+                    Err("it couldn't be reached".into())
+                }
+            }),
+        );
+        assert_eq!(keys.refresh(NOW), Ok(1));
+        up.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            keys.refresh(NOW + 100),
+            Err("it couldn't be reached".into())
+        );
+        let pass = sign_v2(
+            &pair,
+            "hq-1",
+            "studio.example.com",
+            "dale-elk",
+            ID,
+            NOW + 160,
+        );
+        assert!(keys.verify(&pass, "studio.example.com", NOW + 110).is_ok());
     }
 }

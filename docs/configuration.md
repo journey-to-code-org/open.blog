@@ -442,7 +442,8 @@ Settings for the browser editor; see [The admin editor](admin.md).
   work once the server is started with `OPENBLOG_PASS_KEY`. `from` is the `https://` page people
   come in from and `fromName` what to call it ("your Potomac Solutions portal"); the sign-in
   screen points there. `only: true` turns the name-and-password sign-in off, so a pass is the
-  only way in.
+  only way in. Passes can also be checked with the other system's public key, from
+  `OPENBLOG_PASS_KEYS` ([ADR 0437](adr/0437-a-pass-can-be-checked-with-a-public-key.md)).
 
 ## Publish
 

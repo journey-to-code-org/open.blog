@@ -291,3 +291,112 @@ fn where_people_come_from_is_shown_only_as_a_plain_https_address() {
         assert_eq!(body["from"], Json::Null, "{from}");
     }
 }
+
+// A pass checked with the other system's public key (ADR 0437).
+
+fn public_keys_serving(set: Vec<u8>) -> passes::PublicKeys {
+    let keys = passes::PublicKeys::new(
+        "https://hq.example.com/keys.json".into(),
+        Box::new(move |_| Ok(set.clone())),
+    );
+    keys.refresh(NOW).unwrap();
+    keys
+}
+
+fn enter_v2(
+    f: &Fixture,
+    pass: &str,
+    key: Option<&[u8]>,
+    public: Option<&passes::PublicKeys>,
+) -> Response {
+    secured(enter_with_keys(
+        &f.state,
+        &req("GET", &format!("/admin/enter?pass={pass}")),
+        key,
+        public,
+        NOW,
+    ))
+}
+
+#[test]
+fn a_v2_pass_signs_in_with_no_shared_key_on_the_server() {
+    let f = fixture("pass-v2-good");
+    let (pair, set) = passes::test_key(7, "hq-1");
+    let keys = public_keys_serving(set);
+    let pass = passes::sign_v2(
+        &pair,
+        "hq-1",
+        "localhost",
+        "dale-elk",
+        "pass-v2-00000000001",
+        NOW + 60,
+    );
+    let resp = enter_v2(&f, &pass, None, Some(&keys));
+    assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
+    let cookie = header(&resp, "Set-Cookie").unwrap().to_string();
+    let session = session_of(&f, cookie.split(';').next().unwrap());
+    let body: Json = serde_json::from_slice(&session.body).unwrap();
+    assert_eq!(body["user"], "dale-elk");
+    // Taken once, as any pass.
+    assert_eq!(enter_v2(&f, &pass, None, Some(&keys)).status, 403);
+}
+
+#[test]
+fn each_kind_of_pass_needs_its_own_way_to_be_checked() {
+    let f = fixture("pass-v2-kinds");
+    let (pair, set) = passes::test_key(7, "hq-1");
+    let keys = public_keys_serving(set);
+    let v2 = passes::sign_v2(
+        &pair,
+        "hq-1",
+        "localhost",
+        "dale-elk",
+        "pass-v2-kinds-000001",
+        NOW + 60,
+    );
+    let v1 = pass_for("dale-elk", "pass-v1-kinds-000001");
+    // Only the shared key: a v2 pass is refused, with the same page as any refusal.
+    let refused = enter_v2(&f, &v2, Some(KEY), None);
+    assert_eq!(refused.status, 403);
+    assert!(String::from_utf8_lossy(&refused.body).contains("That link no longer works"));
+    // Only public keys: a v1 pass is refused.
+    assert_eq!(enter_v2(&f, &v1, None, Some(&keys)).status, 403);
+    // Both: each is checked its own way, so a site can move from one to the other.
+    assert_eq!(enter_v2(&f, &v1, Some(KEY), Some(&keys)).status, 200);
+    let v2_again = passes::sign_v2(
+        &pair,
+        "hq-1",
+        "localhost",
+        "dale-elk",
+        "pass-v2-kinds-000002",
+        NOW + 60,
+    );
+    assert_eq!(enter_v2(&f, &v2_again, Some(KEY), Some(&keys)).status, 200);
+    // Neither: the address is an old Admin address, as before.
+    let off = enter_v2(&f, &v2, None, None);
+    assert_eq!(off.status, 302);
+    assert_eq!(header(&off, "Location"), Some("/admin/studio/"));
+}
+
+#[test]
+fn a_v2_pass_signed_by_anyone_else_gets_nothing() {
+    let f = fixture("pass-v2-forged");
+    let (_, set) = passes::test_key(7, "hq-1");
+    let keys = public_keys_serving(set);
+    // Someone else's private key, claiming the published key's name.
+    let (other, _) = passes::test_key(8, "hq-1");
+    let forged = passes::sign_v2(
+        &other,
+        "hq-1",
+        "localhost",
+        "intruder",
+        "pass-v2-forged-00001",
+        NOW + 60,
+    );
+    let resp = enter_v2(&f, &forged, None, Some(&keys));
+    assert_eq!(resp.status, 403);
+    assert!(header(&resp, "Set-Cookie").is_none());
+    assert!(Users::load(&f.dir.join(".openblog/users.json"))
+        .map(|users| users.find("intruder").is_none())
+        .unwrap_or(true));
+}

@@ -701,3 +701,37 @@ with a password: one naming such an account is refused.
 With `only: true`, keep no password accounts you rely on: nobody can use them. To get in without
 the other system (it is down, or you are setting things up), turn `only` off, restart, and sign in
 with a password account as usual.
+
+### With a public key instead of a shared one
+
+The other system can sign passes with a private key of its own and publish the public half, so the
+editor holds nothing that could sign anyone in
+([ADR 0437](adr/0437-a-pass-can-be-checked-with-a-public-key.md)). Nothing is copied between the
+two, and the other system can change its key without anyone touching the editor.
+
+1. The other system publishes its public keys as a JSON Web Key Set at an `https://` address. Only
+   Ed25519 keys are read: `{"keys": [{"kty": "OKP", "crv": "Ed25519", "kid": "…", "x": "…"}]}`.
+2. On the editor, set `OPENBLOG_PASS_KEYS` to that address. It is read at start, and again when a
+   pass names a key the editor doesn't have, at most once a minute.
+3. Passes go to `/admin/enter?pass=<pass>` as before.
+
+A pass checked this way is `v2.<kid>.<claims>.<signature>`: `kid` names the key that signed it, the
+claims are the same as above, and the signature is Ed25519 over the text `v2.<kid>.<claims>`,
+base64url without padding. In Node:
+
+```js
+import { randomBytes, sign } from "node:crypto";
+const claims = Buffer.from(JSON.stringify({
+  aud: "studio.example.com",
+  exp: Math.floor(Date.now() / 1000) + 60,
+  jti: randomBytes(16).toString("hex"),
+  sub: "dale-elk",
+})).toString("base64url");
+const signed = `v2.${kid}.${claims}`;
+const pass = `${signed}.${sign(null, Buffer.from(signed), privateKey).toString("base64url")}`;
+```
+
+Both variables can be set at once: a `v1` pass is checked with the shared key and a `v2` pass with
+the public keys. Set `OPENBLOG_PASS_KEYS` beside the shared key, move the other system to `v2`
+passes, then remove `OPENBLOG_PASS_KEY`: nobody is locked out in between. At start the editor says
+how many public keys it read, or why it couldn't.
