@@ -5,6 +5,14 @@ All notable changes to open.blog are recorded here. Releases follow
 
 ## [Unreleased]
 
+- Passes checked with a public key (ADR 0437): set `OPENBLOG_PASS_KEYS` to the `https://` address
+  of a JSON Web Key Set another system publishes, and the editor checks its `v2` passes with the
+  Ed25519 key each names. The editor holds nothing that could sign a pass, nothing is copied
+  between the two, and the other system can change its key without touching the editor. Both kinds
+  can be on at once, so a site can move from the shared key with nobody locked out. With neither
+  set, nothing changes. See
+  [With a public key instead of a shared one](docs/deploy.md#with-a-public-key-instead-of-a-shared-one).
+
 ## [0.59.0] - 2026-12-01
 
 - Signing in with a pass (ADR 0436): another system you run, such as a client portal, can send

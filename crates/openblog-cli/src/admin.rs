@@ -669,7 +669,13 @@ fn route(state: &AppState, req: &Request) -> Response {
     }
     // Coming in with a pass from another system (ADR 0436).
     if path == ENTER_PATH {
-        return enter(state, req, crate::passes::key().as_deref(), unix_now());
+        return enter_with_keys(
+            state,
+            req,
+            crate::passes::key().as_deref(),
+            crate::passes::public_keys(),
+            unix_now(),
+        );
     }
     if path == "/admin/studio" || path.starts_with("/admin/studio/") {
         return studio_file(path);
@@ -4046,14 +4052,23 @@ fn enter_refused(config: &SiteConfig, client: &str, why: &str) -> Response {
 /// The session cookie is `SameSite=Strict`, and this request came from another site, so the
 /// browser would not send the new cookie along a redirect. The answer is a page of this
 /// site's own that moves on to Studio, which makes the next request a same-site one.
-fn enter(state: &AppState, req: &Request, key: Option<&[u8]>, now: u64) -> Response {
+///
+/// A `v1` pass is checked with the shared key, a `v2` pass with the other system's public key it
+/// names (ADR 0437). Either can be off; with both off the address is an old Admin address.
+fn enter_with_keys(
+    state: &AppState,
+    req: &Request,
+    key: Option<&[u8]>,
+    public: Option<&crate::passes::PublicKeys>,
+    now: u64,
+) -> Response {
     let config = site::load_config(&state.root).unwrap_or_default();
     let client = client_ip(&config, req);
-    let Some(key) = key else {
+    if key.is_none() && public.is_none() {
         // Passes are off: the address behaves as any other old Admin address does.
         return Response::new(302, "text/plain; charset=utf-8", Vec::new())
             .with_header("Location", STUDIO_HOME);
-    };
+    }
     // The same limit as wrong passwords, so passes can't be guessed at from one place.
     let ip_key = format!("ip:{client}");
     if let Err(wait) = lock(&state.throttle).reserve(&ip_key) {
@@ -4065,7 +4080,16 @@ fn enter(state: &AppState, req: &Request, key: Option<&[u8]>, now: u64) -> Respo
     }
     let pass = req.query.get("pass").map(String::as_str).unwrap_or("");
     let host = req.header("host").unwrap_or("");
-    let claims = match crate::passes::verify(key, pass, host, now) {
+    let checked = if pass.starts_with("v2.") {
+        public.map_or(Err(crate::passes::Refusal::UnknownKey), |public| {
+            public.verify(pass, host, now)
+        })
+    } else {
+        key.map_or(Err(crate::passes::Refusal::UnknownKey), |key| {
+            crate::passes::verify(key, pass, host, now)
+        })
+    };
+    let claims = match checked {
         Ok(claims) => claims,
         Err(refusal) => return enter_refused(&config, &client, refusal.word()),
     };
@@ -4117,6 +4141,12 @@ fn enter(state: &AppState, req: &Request, key: Option<&[u8]>, now: u64) -> Respo
 /// The address login limits apply to. The socket peer, unless that peer is a
 /// configured trusted proxy, in which case the last `X-Forwarded-For` entry
 /// (the one the trusted proxy itself appended; earlier entries are client-controlled).
+/// `enter_with_keys` with only a shared key, as ADR 0436's tests ask it.
+#[cfg(test)]
+fn enter(state: &AppState, req: &Request, key: Option<&[u8]>, now: u64) -> Response {
+    enter_with_keys(state, req, key, None, now)
+}
+
 pub(crate) fn client_ip(config: &SiteConfig, req: &Request) -> String {
     let trusted = config
         .admin
